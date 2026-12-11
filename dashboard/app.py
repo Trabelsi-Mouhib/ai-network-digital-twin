@@ -18,6 +18,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.engine.what_if_optimizer import DigitalTwinOptimizer
+from src.engine.noc_copilot import ask_noc_copilot
 from src.ml.anomaly_autoencoder import train_autoencoder
 from src.ml.predictive_engine import train_and_evaluate
 from src.ml.st_gnn import train_and_benchmark_stgnn
@@ -240,6 +241,11 @@ state_df = optimizer.run_what_if_simulation(
 )
 remediation = optimizer.compute_remediation_plan(state_df)
 
+st.sidebar.divider()
+st.sidebar.header("🤖 Copilote GenAI (Optionnel)")
+llm_provider = st.sidebar.selectbox("Fournisseur LLM :", ["Groq (Gratuit - Llama 3.3 70B)", "Google Gemini (Gratuit - Flash)"])
+llm_api_key = st.sidebar.text_input("Clé API (laisser vide = mode local) :", type="password")
+
 # --- KPIS ---
 col1, col2, col3, col4 = st.columns(4)
 avg_util = state_df[state_df["packet_loss_pct"] < 99]["utilization"].mean() * 100
@@ -253,8 +259,8 @@ col3.metric("Alertes XGBoost (Tabulaire)", f"{at_risk_count} / {len(state_df)}")
 col4.metric("Alertes ST-GNN (Graph AI)", f"{gnn_risk_count} / {len(state_df)}")
 
 # --- ONGLETS ---
-tab_topo, tab_telemetry, tab_ml = st.tabs(
-    ["🗺️ Topologie & Remédiation XAI", "📊 Télémétrie & Consensus IA", "🧠 Deep Learning & Benchmarks"]
+tab_topo, tab_telemetry, tab_ml, tab_copilot = st.tabs(
+    ["🗺️ Topologie & Remédiation XAI", "📊 Télémétrie & Consensus IA", "🧠 Deep Learning & Benchmarks", "🤖 Copilote Agentique NOC"]
 )
 
 with tab_topo:
@@ -362,3 +368,27 @@ with tab_ml:
                 template="plotly_dark",
             )
             st.plotly_chart(fig_imp, use_container_width=True)
+
+
+with tab_copilot:
+    st.subheader("🤖 Copilote Agentique NOC — Diagnostic & Génération CLI Routeur")
+    st.markdown(
+        "Posez une question en langage naturel sur l'état du réseau. L'agent inspecte les prédictions **ST-GNN / XGBoost**, "
+        "les causes **SHAP** et génère les commandes **OSPF Traffic Engineering**."
+    )
+    user_q = st.text_input(
+        "Votre question à l'assistant NOC :",
+        value="Analyse les risques actuels sur le réseau et génère le plan de reroutage OSPF.",
+    )
+    if st.button("Lancer l'analyse Agentique", type="primary"):
+        res_copilot = ask_noc_copilot(
+            user_question=user_q,
+            state_df=state_df,
+            remediation_plan=remediation,
+            api_key=llm_api_key,
+            provider=llm_provider,
+        )
+        st.caption(f"Mode d'exécution : `{res_copilot['mode']}`")
+        st.markdown(res_copilot["response"])
+        st.subheader("📟 Configuration Routeur Générée (Cisco IOS / FRR OSPF)")
+        st.code(res_copilot["cli_commands"], language="bash")
