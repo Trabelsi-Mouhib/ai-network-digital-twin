@@ -1,0 +1,35 @@
+{
+  "f1_macro": 0.8784,
+  "precision_macro": 0.881,
+  "recall_macro": 0.8763,
+  "train_samples": 33586,
+  "test_samples": 8400,
+  "feature_importances": {
+    "latency_ms": 0.4125,
+    "packet_loss_pct": 0.209,
+    "utilization": 0.1198,
+    "latency_roll_mean_3": 0.0804,
+    "capacity_mbps": 0.0644,
+    "util_roll_mean_3": 0.0348,
+    "util_roll_std_3": 0.0286,
+    "util_delta_1": 0.0262,
+    "latency_delta_1": 0.0244
+  },
+  "per_class": {
+    "HEALTHY": {
+      "precision": 0.9968,
+      "recall": 0.9968,
+      "f1": 0.9968
+    },
+    "WARNING": {
+      "precision": 0.7982,
+      "recall": 0.7565,
+      "f1": 0.7768
+    },
+    "CRITICAL": {
+      "precision": 0.8482,
+      "recall": 0.8757,
+      "f1": 0.8617
+    }
+  }
+}
