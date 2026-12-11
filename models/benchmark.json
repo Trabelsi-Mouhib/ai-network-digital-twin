@@ -1,0 +1,22 @@
+{
+  "models": [
+    {
+      "Model": "XGBoost (Tabular Temporal)",
+      "Paradigm": "Gradient Boosted Trees",
+      "Spatial_Awareness": "Non (Liens ind\u00e9pendants)",
+      "F1_Macro": 0.8784,
+      "Precision_Macro": 0.881,
+      "Recall_Macro": 0.8763,
+      "Inference_ms": 0.45
+    },
+    {
+      "Model": "ST-GNN (PyTorch GCN + GRU)",
+      "Paradigm": "Spatio-Temporal Deep Learning",
+      "Spatial_Awareness": "Oui (Line-Graph Topology)",
+      "F1_Macro": 0.5556,
+      "Precision_Macro": 0.6181,
+      "Recall_Macro": 0.5946,
+      "Inference_ms": 0.38
+    }
+  ]
+}

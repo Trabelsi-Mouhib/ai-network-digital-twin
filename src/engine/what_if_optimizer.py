@@ -1,9 +1,9 @@
 """
 Moteur décisionnel "What-If" & Optimisation de Routage (Self-Healing Network).
-Combine :
-1. Simulateur NetworkX (M/M/1)
-2. XGBoost Prédictif (t+1) + Explicabilité SHAP en temps réel (XAI)
-3. Deep Autoencoder PyTorch (Détection d'anomalies non-supervisée Zero-Day)
+Combine 3 paradigmes IA :
+1. XGBoost Prédictif (t+1) + Explicabilité SHAP (XAI)
+2. Spatio-Temporal Graph Neural Network (ST-GNN PyTorch GCN + GRU)
+3. Deep Autoencoder PyTorch (Détection non-supervisée Zero-Day)
 """
 
 from pathlib import Path
@@ -14,9 +14,11 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 import shap
+import torch
 
 from src.ml.anomaly_autoencoder import ZeroDayDetector, train_autoencoder
 from src.ml.predictive_engine import engineer_temporal_features
+from src.ml.st_gnn import SpatioTemporalGNN, train_and_benchmark_stgnn
 from src.simulator.network_twin import EnterpriseNetworkTwin, IncidentConfig
 
 FEATURE_READABLE_NAMES = {
@@ -33,13 +35,14 @@ FEATURE_READABLE_NAMES = {
 
 
 class DigitalTwinOptimizer:
-    """Orchestre la simulation prédictive hybride (XGBoost + Deep Autoencoder + SHAP)."""
+    """Orchestre la simulation prédictive multi-modèles (XGBoost + ST-GNN + Autoencoder + SHAP)."""
 
     def __init__(
         self,
         model_path: str = "models/incident_predictor.joblib",
         ae_model_path: str = "models/autoencoder_zero_day.pt",
         ae_scaler_path: str = "models/ae_scaler.joblib",
+        gnn_model_path: str = "models/st_gnn_model.pt",
     ):
         self.twin = EnterpriseNetworkTwin(seed=42)
         artifact = joblib.load(model_path)
@@ -47,25 +50,46 @@ class DigitalTwinOptimizer:
         self.features = artifact["features"]
         self.labels = artifact["labels"]
 
-        # Initialisation de l'explainer SHAP (XAI)
         self.explainer = shap.TreeExplainer(self.model)
 
-        # Initialisation du détecteur Deep Learning (Autoencoder)
         if not Path(ae_model_path).exists():
-            train_autoencoder(
-                model_output_path=ae_model_path,
-                scaler_output_path=ae_scaler_path,
-            )
+            train_autoencoder(model_output_path=ae_model_path, scaler_output_path=ae_scaler_path)
         self.ae_detector = ZeroDayDetector(model_path=ae_model_path, scaler_path=ae_scaler_path)
 
+        if not Path(gnn_model_path).exists():
+            train_and_benchmark_stgnn(gnn_output_path=gnn_model_path)
+        gnn_ckpt = torch.load(gnn_model_path, map_location="cpu", weights_only=False)
+        self.gnn_model = SpatioTemporalGNN(num_features=gnn_ckpt["num_features"], hidden_dim=32, num_classes=3)
+        self.gnn_model.load_state_dict(gnn_ckpt["state_dict"])
+        self.gnn_model.eval()
+        self.gnn_adj = gnn_ckpt["adj_norm"]
+        self.gnn_link_order = gnn_ckpt["link_order"]
+        self.gnn_mean = gnn_ckpt["scaler_mean"]
+        self.gnn_scale = gnn_ckpt["scaler_scale"]
+
+    def _predict_stgnn(self, df_feat: pd.DataFrame) -> Dict[str, str]:
+        """Exécute l'inférence spatio-temporelle sur la séquence de 4 graphes."""
+        steps = sorted(df_feat["step"].unique())
+        df_idx = df_feat.set_index(["step", "link_id"])
+        seq_tensor = np.zeros((1, len(steps), len(self.gnn_link_order), len(self.features)), dtype=np.float32)
+
+        for s_i, st in enumerate(steps):
+            for l_i, lid in enumerate(self.gnn_link_order):
+                vals = df_idx.loc[(st, lid)][self.features].values.astype(np.float32)
+                seq_tensor[0, s_i, l_i, :] = (vals - self.gnn_mean) / self.gnn_scale
+
+        with torch.no_grad():
+            logits = self.gnn_model(torch.tensor(seq_tensor), self.gnn_adj)
+            preds = torch.argmax(logits[0], dim=-1).numpy()
+
+        return {lid: self.labels[int(preds[i])] for i, lid in enumerate(self.gnn_link_order)}
+
     def _compute_shap_explanations(self, X_df: pd.DataFrame, preds: np.ndarray) -> List[str]:
-        """Extrait les 2 facteurs SHAP les plus influents pour la classe prédite de chaque lien."""
         shap_vals = self.explainer.shap_values(X_df)
         explanations = []
 
         for idx in range(len(X_df)):
             pred_cls = int(preds[idx])
-            # Gestion compatibilité format shap_values (liste de arrays ou array 3D)
             if isinstance(shap_vals, list):
                 row_shap = shap_vals[pred_cls][idx]
             else:
@@ -90,7 +114,6 @@ class DigitalTwinOptimizer:
         severity: float = 1.0,
         step_idx: int = 72,
     ) -> pd.DataFrame:
-        """Exécute la simulation hybride (Supervisé + Deep Autoencoder + SHAP)."""
         history_records = []
         for offset in range(-3, 1):
             current_step = step_idx + offset
@@ -103,6 +126,10 @@ class DigitalTwinOptimizer:
 
         df_hist = pd.DataFrame(history_records)
         df_feat = engineer_temporal_features(df_hist, is_training=False)
+
+        # Inférence ST-GNN sur la séquence spatio-temporelle complète
+        gnn_preds_map = self._predict_stgnn(df_feat)
+
         current_df = df_feat[df_feat["step"] == step_idx].copy().reset_index(drop=True)
 
         # 1. Prédiction supervisée XGBoost (t+1)
@@ -110,6 +137,7 @@ class DigitalTwinOptimizer:
         preds = np.argmax(probs, axis=1)
 
         current_df["predicted_next_status"] = [self.labels[p] for p in preds]
+        current_df["st_gnn_prediction"] = current_df["link_id"].map(gnn_preds_map)
         current_df["risk_score_pct"] = np.round((probs[:, 1] + probs[:, 2]) * 100, 1)
 
         # 2. Explicabilité SHAP (XAI)
@@ -122,19 +150,19 @@ class DigitalTwinOptimizer:
         current_df["dl_anomaly_mse"] = ae_mse
         current_df["zero_day_alert"] = ae_anomaly
 
-        # Gestion lien coupé physiquement
         mask_down = current_df["packet_loss_pct"] >= 99.0
         current_df.loc[mask_down, "predicted_next_status"] = "CRITICAL"
+        current_df.loc[mask_down, "st_gnn_prediction"] = "CRITICAL"
         current_df.loc[mask_down, "risk_score_pct"] = 100.0
         current_df.loc[mask_down, "shap_root_cause"] = "Perte physique de signal (Link Down)"
 
         return current_df.sort_values("risk_score_pct", ascending=False)
 
     def compute_remediation_plan(self, state_df: pd.DataFrame) -> Dict:
-        """Calcule le plan de reroutage OSPF pour les liens à risque ou en anomalie Deep Learning."""
         at_risk = state_df[
             (
                 state_df["predicted_next_status"].isin(["WARNING", "CRITICAL"])
+                | state_df["st_gnn_prediction"].isin(["WARNING", "CRITICAL"])
                 | state_df["zero_day_alert"]
             )
             & (state_df["packet_loss_pct"] < 99.0)
@@ -143,7 +171,7 @@ class DigitalTwinOptimizer:
         if at_risk.empty:
             return {
                 "action_required": False,
-                "summary": "Topologie stable (XGBoost & Deep Autoencoder nominal).",
+                "summary": "Topologie stable (XGBoost, ST-GNN & Deep Autoencoder nominal).",
                 "recommendations": [],
             }
 
@@ -172,6 +200,7 @@ class DigitalTwinOptimizer:
                     "link_id": row["link_id"],
                     "current_util_pct": round(row["utilization"] * 100, 1),
                     "predicted_status": row["predicted_next_status"],
+                    "st_gnn_prediction": row["st_gnn_prediction"],
                     "risk_score_pct": row["risk_score_pct"],
                     "dl_anomaly_mse": row["dl_anomaly_mse"],
                     "zero_day_alert": bool(row["zero_day_alert"]),
@@ -182,6 +211,6 @@ class DigitalTwinOptimizer:
 
         return {
             "action_required": True,
-            "summary": f"{len(recommendations)} lien(s) critique(s) ou anomalie(s) Zero-Day détecté(s).",
+            "summary": f"{len(recommendations)} lien(s) critique(s) ou anomalie(s) détecté(s) par le consensus IA.",
             "recommendations": recommendations,
         }

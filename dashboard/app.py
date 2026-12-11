@@ -1,7 +1,7 @@
 """
 Interface Interactive Streamlit — AI Network Digital Twin (NOC Command Center).
-Intègre : Topologie interactive, XGBoost (t+1), Deep Autoencoder PyTorch (Zero-Day)
-et Explicabilité SHAP (XAI).
+Intègre : Topologie interactive, XGBoost (t+1), Spatio-Temporal GNN (PyTorch GCN+GRU),
+Deep Autoencoder (Zero-Day) et Explicabilité SHAP (XAI).
 """
 
 import json
@@ -20,6 +20,7 @@ import streamlit as st
 from src.engine.what_if_optimizer import DigitalTwinOptimizer
 from src.ml.anomaly_autoencoder import train_autoencoder
 from src.ml.predictive_engine import train_and_evaluate
+from src.ml.st_gnn import train_and_benchmark_stgnn
 from src.simulator.network_twin import EnterpriseNetworkTwin
 
 st.set_page_config(
@@ -35,8 +36,10 @@ def load_optimizer() -> DigitalTwinOptimizer:
     model_path = ROOT_DIR / "models" / "incident_predictor.joblib"
     ae_model_path = ROOT_DIR / "models" / "autoencoder_zero_day.pt"
     ae_scaler_path = ROOT_DIR / "models" / "ae_scaler.joblib"
+    gnn_model_path = ROOT_DIR / "models" / "st_gnn_model.pt"
     data_path = ROOT_DIR / "data" / "raw" / "network_telemetry.csv"
     metrics_path = ROOT_DIR / "models" / "metrics.json"
+    bench_path = ROOT_DIR / "models" / "benchmark.json"
 
     if not data_path.exists():
         data_path.parent.mkdir(parents=True, exist_ok=True)
@@ -60,10 +63,20 @@ def load_optimizer() -> DigitalTwinOptimizer:
                 scaler_output_path=str(ae_scaler_path),
             )
 
+    if not gnn_model_path.exists():
+        with st.spinner("Entraînement du Spatio-Temporal GNN (PyTorch)..."):
+            train_and_benchmark_stgnn(
+                data_path=str(data_path),
+                xgb_metrics_path=str(metrics_path),
+                gnn_output_path=str(gnn_model_path),
+                benchmark_output_path=str(bench_path),
+            )
+
     return DigitalTwinOptimizer(
         model_path=str(model_path),
         ae_model_path=str(ae_model_path),
         ae_scaler_path=str(ae_scaler_path),
+        gnn_model_path=str(gnn_model_path),
     )
 
 
@@ -83,10 +96,19 @@ def build_network_figure(twin: EnterpriseNetworkTwin, state_df: pd.DataFrame) ->
         x1, y1 = G.nodes[v]["pos"]
 
         pred_status = row["predicted_next_status"]
+        gnn_status = row["st_gnn_prediction"]
         is_down = row["packet_loss_pct"] >= 99.0
-        color = color_map.get(pred_status, "#94A3B8")
-        if pred_status == "HEALTHY" and row["zero_day_alert"]:
-            color = "#A855F7"  # Violet pour anomalie Deep Learning Zero-Day
+
+        # Priorité d'alerte visuelle (Consensus XGBoost + ST-GNN)
+        effective_status = pred_status
+        if "CRITICAL" in (pred_status, gnn_status):
+            effective_status = "CRITICAL"
+        elif "WARNING" in (pred_status, gnn_status):
+            effective_status = "WARNING"
+
+        color = color_map.get(effective_status, "#94A3B8")
+        if effective_status == "HEALTHY" and row["zero_day_alert"]:
+            color = "#A855F7"
 
         dash_style = "dash" if is_down else "solid"
         width = 2.5 if is_down else max(2.5, min(8.0, row["utilization"] * 7))
@@ -94,8 +116,9 @@ def build_network_figure(twin: EnterpriseNetworkTwin, state_df: pd.DataFrame) ->
         hover_text = (
             f"<b>Lien : {row['link_id']}</b><br>"
             f"Utilisation : {row['utilization']*100:.1f}% | Latence : {row['latency_ms']} ms<br>"
-            f"<b>Prédiction XGBoost (t+1) : {pred_status} ({row['risk_score_pct']}%)</b><br>"
-            f"<b>Erreur Autoencoder (PyTorch) : {row['dl_anomaly_mse']}</b><br>"
+            f"<b>XGBoost (t+1) : {pred_status} ({row['risk_score_pct']}%)</b><br>"
+            f"<b>ST-GNN Graph AI (t+1) : {gnn_status}</b><br>"
+            f"<b>Autoencoder MSE : {row['dl_anomaly_mse']}</b><br>"
             f"Cause SHAP : {row['shap_root_cause']}"
         )
 
@@ -170,7 +193,7 @@ edge_nodes = [n for n, d in optimizer.twin.base_graph.nodes(data=True) if d["tie
 
 st.title("🌐 AI Network Digital Twin — NOC Command Center")
 st.markdown(
-    "Architecture Hybride : **XGBoost Prédictif (t+1)** + **Deep Autoencoder PyTorch (Zero-Day)** + **Explicabilité SHAP (XAI)**."
+    "Consensus Multi-Modèles : **Spatio-Temporal GNN (PyTorch GCN+GRU)** + **XGBoost (t+1)** + **Deep Autoencoder (Zero-Day)** + **SHAP**."
 )
 
 # --- BARRE LATÉRALE ---
@@ -222,16 +245,16 @@ col1, col2, col3, col4 = st.columns(4)
 avg_util = state_df[state_df["packet_loss_pct"] < 99]["utilization"].mean() * 100
 max_lat = state_df[state_df["packet_loss_pct"] < 99]["latency_ms"].max()
 at_risk_count = len(state_df[state_df["predicted_next_status"].isin(["WARNING", "CRITICAL"])])
-zero_day_count = int(state_df["zero_day_alert"].sum())
+gnn_risk_count = len(state_df[state_df["st_gnn_prediction"].isin(["WARNING", "CRITICAL"])])
 
 col1.metric("Charge Moyenne Réseau", f"{avg_util:.1f} %")
 col2.metric("Latence Max (Liens Actifs)", f"{max_lat:.1f} ms")
-col3.metric("Liens à Risque (XGBoost t+1)", f"{at_risk_count} / {len(state_df)}")
-col4.metric("Alertes Deep Learning (Zero-Day)", f"{zero_day_count} / {len(state_df)}")
+col3.metric("Alertes XGBoost (Tabulaire)", f"{at_risk_count} / {len(state_df)}")
+col4.metric("Alertes ST-GNN (Graph AI)", f"{gnn_risk_count} / {len(state_df)}")
 
 # --- ONGLETS ---
 tab_topo, tab_telemetry, tab_ml = st.tabs(
-    ["🗺️ Topologie & Remédiation XAI", "📊 Télémétrie & SHAP", "🧠 Deep Learning & Benchmarks"]
+    ["🗺️ Topologie & Remédiation XAI", "📊 Télémétrie & Consensus IA", "🧠 Deep Learning & Benchmarks"]
 )
 
 with tab_topo:
@@ -241,7 +264,7 @@ with tab_topo:
         fig_net = build_network_figure(optimizer.twin, state_df)
         st.plotly_chart(fig_net, use_container_width=True)
         st.caption(
-            "🟢 Sain | 🟠 Risque XGBoost | 🔴 Critique | 🟣 Anomalie Deep Learning | Pointillés = Lien coupé"
+            "🟢 Sain | 🟠 Risque prédit | 🔴 Critique | 🟣 Anomalie Deep Learning | Pointillés = Lien coupé"
         )
 
     with right_col:
@@ -251,33 +274,57 @@ with tab_topo:
             for rec in remediation["recommendations"]:
                 badge = "🟣 ZERO-DAY" if rec["zero_day_alert"] else "⚠️ RISQUE"
                 with st.expander(f"{badge} | {rec['link_id']} (Risque: {rec['risk_score_pct']}%)", expanded=True):
+                    st.write(f"**Consensus :** XGBoost=`{rec['predicted_status']}` | ST-GNN=`{rec['st_gnn_prediction']}`")
                     st.write(f"**Cause Racine (SHAP) :** `{rec['shap_root_cause']}`")
-                    st.write(f"**Erreur Reconstruction PyTorch (MSE) :** `{rec['dl_anomaly_mse']}`")
                     st.info(rec["recommended_action"])
         else:
             st.success(remediation["summary"])
             st.markdown(
-                "Les modèles supervisé (**XGBoost**) et non-supervisé (**Deep Autoencoder**) confirment la stabilité nominale."
+                "Les 3 moteurs (**ST-GNN**, **XGBoost** et **Deep Autoencoder**) confirment la stabilité nominale."
             )
 
 with tab_telemetry:
-    st.subheader("Télémétrie Temps Réel, Scores Deep Learning et Causes Racines SHAP")
+    st.subheader("Télémétrie Temps Réel, Consensus ST-GNN/XGBoost et Causes Racines SHAP")
     display_cols = [
         "link_id",
         "utilization",
         "latency_ms",
         "predicted_next_status",
+        "st_gnn_prediction",
         "risk_score_pct",
         "dl_anomaly_mse",
-        "zero_day_alert",
         "shap_root_cause",
     ]
     st.dataframe(state_df[display_cols], use_container_width=True, hide_index=True)
 
 with tab_ml:
-    st.subheader("Explicabilité SHAP & Détection d'Anomalies Deep Learning (PyTorch)")
-    col_a, col_b = st.columns(2)
+    st.subheader("Benchmark Scientifique : Tabular ML vs Spatio-Temporal Graph Neural Network")
+    bench_file = ROOT_DIR / "models" / "benchmark.json"
+    if bench_file.exists():
+        with open(bench_file, "r", encoding="utf-8") as f:
+            bench_data = pd.DataFrame(json.load(f)["models"])
+        st.dataframe(bench_data, use_container_width=True, hide_index=True)
 
+        bench_melted = bench_data.melt(
+            id_vars=["Model"],
+            value_vars=["F1_Macro", "Precision_Macro", "Recall_Macro"],
+            var_name="Métrique",
+            value_name="Score",
+        )
+        fig_bench = px.bar(
+            bench_melted,
+            x="Métrique",
+            y="Score",
+            color="Model",
+            barmode="group",
+            title="Comparaison des Performances de Prédiction (Validation Temporelle Stricte)",
+            template="plotly_dark",
+            range_y=[0.5, 1.0],
+        )
+        st.plotly_chart(fig_bench, use_container_width=True)
+
+    st.divider()
+    col_a, col_b = st.columns(2)
     with col_a:
         fig_ae = px.bar(
             state_df.sort_values("dl_anomaly_mse", ascending=True),
@@ -285,15 +332,14 @@ with tab_ml:
             y="link_id",
             color="zero_day_alert",
             orientation="h",
-            title="Erreur de Reconstruction Deep Autoencoder (MSE) par Lien",
-            labels={"dl_anomaly_mse": "Erreur MSE", "link_id": "Lien", "zero_day_alert": "Anomalie Zero-Day"},
+            title="Erreur de Reconstruction Deep Autoencoder (MSE)",
             template="plotly_dark",
         )
         fig_ae.add_vline(
             x=optimizer.ae_detector.threshold,
             line_dash="dash",
             line_color="#EF4444",
-            annotation_text="Seuil Zero-Day (98.5%)",
+            annotation_text="Seuil Zero-Day",
         )
         st.plotly_chart(fig_ae, use_container_width=True)
 
