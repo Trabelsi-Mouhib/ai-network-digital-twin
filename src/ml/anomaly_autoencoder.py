@@ -64,6 +64,10 @@ def train_autoencoder(
     np.random.seed(42)
 
     logger.info("Préparation des données saines pour l'Autoencoder Deep Learning...")
+    if not Path(data_path).exists():
+        Path(data_path).parent.mkdir(parents=True, exist_ok=True)
+        from src.simulator.network_twin import EnterpriseNetworkTwin
+        EnterpriseNetworkTwin(seed=42).generate_dataset(num_steps=800).to_csv(data_path, index=False)
     raw_df = pd.read_csv(data_path)
     df = engineer_temporal_features(raw_df, is_training=False)
 
