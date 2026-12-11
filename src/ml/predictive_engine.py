@@ -113,8 +113,10 @@ def train_and_evaluate(
     report = classification_report(
         y_test,
         y_pred,
+        labels=[0, 1, 2],
         target_names=["HEALTHY", "WARNING", "CRITICAL"],
         output_dict=True,
+        zero_division=0,
     )
 
     metrics = {
